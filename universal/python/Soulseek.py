@@ -564,6 +564,41 @@ class Worker:
             self.clear_client_batch(data)  # A missing batch (404) is already clean.
         return True
 
+    def reconcile_removed_reviews(self, queue):
+        """Finish review handoffs explicitly removed through an Arr activity queue."""
+        if self.app != "lidarr" or not self.imports or not self.downloads.is_dir() or not self.imports.is_dir():
+            return
+        queued = {entry.get("outputPath") for entry in queue}
+        rows = self.db.execute(
+            "SELECT * FROM jobs WHERE state='review' ORDER BY first_seen,id LIMIT 100"
+        ).fetchall()
+        for row in rows:
+            ident, data = row["id"], json.loads(row["data"])
+            handoff = data.get("handoff")
+            if not handoff or handoff in queued:
+                continue
+            path = Path(handoff)
+            try:
+                if path.parent.resolve() != self.imports.resolve() or path.exists():
+                    continue
+                original = data.get("importTarget", json.loads(row["target"]))
+                imported = False
+                try:
+                    self.cleanup_import(original, data, verify_only=True)
+                    imported = True
+                except ApiError as error:
+                    if error.status != 404:
+                        continue
+                except (ValueError, KeyError, TypeError):
+                    pass
+                if not self.finish_absent_artifacts(data):
+                    continue
+            except (ApiError, ValueError, KeyError, TypeError, OSError):
+                continue
+            state = "done" if imported else "discarded"
+            reason = "import verified after activity removal" if imported else "removed through Lidarr activity"
+            self.save(ident, state, {"reason": reason})
+
     def failed_cleanup(self, ident, data, queue, reschedule=True):
         # Client clears only this owned batch, rejecting any queued/active transfer.
         self.cancel_client_batch(data)
@@ -984,6 +1019,7 @@ class Worker:
             return
         queue = self.queued()  # Failure must abort: do not assume an empty queue.
         self.monitor_background(queue)
+        self.reconcile_removed_reviews(queue)
         now = self.clock()
         # Reconcile owned transfers first, even when they are outside this page.
         rows = self.db.execute("SELECT * FROM jobs WHERE next_run<=? AND state NOT IN ('done','review','discarded') "

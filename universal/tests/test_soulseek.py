@@ -922,6 +922,55 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.worker.db.execute("SELECT state FROM jobs WHERE id=1").fetchone()[0],"failure_cleanup")
         self.assertFalse(published.exists())
 
+    def test_removed_review_handoff_is_discarded(self):
+        self.worker.handoff(self.target,self.data,self.folder)
+        published = Path(self.data["handoff"])
+        self.worker.save(1,"review",{**self.data,"reason":"handoff unresolved for one hour; inspect retained files"})
+        original = self.arr.call
+        self.arr.call = lambda path,*args,**kwargs: [{"id":3,"trackFileId":0}] if path.endswith("track") else original(path,*args,**kwargs)
+        for file in published.iterdir():
+            file.unlink()
+        published.rmdir()
+        self.worker.reconcile_removed_reviews([])
+        row = self.worker.db.execute("SELECT state,data FROM jobs WHERE id=1").fetchone()
+        self.assertEqual(row["state"],"discarded")
+        self.assertEqual(json.loads(row["data"])["reason"],"removed through Lidarr activity")
+
+    def test_review_handoff_stays_when_queue_or_folder_still_owns_it(self):
+        self.worker.handoff(self.target,self.data,self.folder)
+        published = Path(self.data["handoff"])
+        self.worker.save(1,"review",self.data)
+        self.worker.reconcile_removed_reviews([])
+        self.assertEqual(self.worker.db.execute("SELECT state FROM jobs WHERE id=1").fetchone()[0],"review")
+        for file in published.iterdir():
+            file.unlink()
+        published.rmdir()
+        self.worker.reconcile_removed_reviews([{"outputPath":self.data["handoff"]}])
+        self.assertEqual(self.worker.db.execute("SELECT state FROM jobs WHERE id=1").fetchone()[0],"review")
+
+    def test_removed_review_handoff_is_done_when_library_import_is_verified(self):
+        self.worker.handoff(self.target,self.data,self.folder)
+        published = Path(self.data["handoff"])
+        self.worker.save(1,"review",self.data)
+        library = self.root/"library/Song.flac"
+        library.parent.mkdir()
+        library.write_bytes(b"test")
+        original = self.arr.call
+        def call(path,*args,**kwargs):
+            if path.endswith("track"):
+                return [{"id":3,"trackFileId":4}]
+            if path.endswith("trackfile/4"):
+                return {"id":4,"path":str(library),"releaseGroup":"Soulseek"}
+            return original(path,*args,**kwargs)
+        self.arr.call = call
+        for file in published.iterdir():
+            file.unlink()
+        published.rmdir()
+        self.worker.reconcile_removed_reviews([])
+        row = self.worker.db.execute("SELECT state,data FROM jobs WHERE id=1").fetchone()
+        self.assertEqual(row["state"],"done")
+        self.assertEqual(json.loads(row["data"])["reason"],"import verified after activity removal")
+
 
 class BackgroundTests(unittest.TestCase):
     setUp = WorkerTests.setUp
