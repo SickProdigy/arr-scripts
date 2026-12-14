@@ -1,0 +1,15 @@
+{
+  "screenshots": [
+    {
+      "file": "arr-scripts-overview.png",
+      "alt": "Beets, Lidarr, MusicBrainz, Navidrome, Radarr, Readarr, SABnzbd and Sonarr logos connected around a media automation server",
+      "kind": "illustration",
+      "created": "2026-12-13",
+      "primary": true,
+      "public": true,
+      "width": 1536,
+      "height": 1024,
+      "sha256": "b1a079e0e3daf6bf5186680eb8e6111426bdb73c5db8da0f2d0f8c35ffa458f0"
+    }
+  ]
+}

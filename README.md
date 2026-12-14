@@ -1,5 +1,7 @@
 # arr-scripts
 
+![Beets, Lidarr, MusicBrainz, Navidrome, Radarr, Readarr, SABnzbd and Sonarr logos connected around a media automation server](docs/screenshots/arr-scripts-overview.png)
+
 Public GitHub mirror: [SickProdigy/arr-scripts](https://github.com/SickProdigy/arr-scripts).
 
 SickProdigy's arr-scripts extends LinuxServer.io Arr containers with automated
