@@ -1,5 +1,5 @@
 #!/usr/bin/with-contenv bash
-scriptVersion="1.4.45"
+scriptVersion="1.4.46"
 SMA_PATH="/usr/local/sma"
 installDependencies="true"
 

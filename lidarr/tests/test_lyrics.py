@@ -41,7 +41,7 @@ class MaintenanceTests(unittest.TestCase):
             queue = Mock(); queue.enqueue.return_value = 3
             with patch.object(lyrics, 'lock', return_value=nullcontext(True)), patch.object(lyrics, 'Queue', return_value=queue):
                 lyrics.maintenance(state, root, clock=lambda: 100000)
-                queue.enqueue.assert_called_once_with(root, strict=True)
+                queue.enqueue.assert_called_once_with(root, strict=True, incremental=True)
                 queue.db.close.assert_called_once()
                 lyrics.maintenance(state, root, clock=lambda: 100001)
                 self.assertEqual(queue.enqueue.call_count, 1)
@@ -120,6 +120,20 @@ class QueueTests(unittest.TestCase):
         self.work()
         self.assertEqual(self.state(), 'done')
         self.write.assert_called_once()
+
+    def test_incremental_scan_skips_unchanged_and_detects_replacements_and_sidecars(self):
+        def scan():
+            return self.q.enqueue(self.album, read=self.read, has=self.has, incremental=True)
+        self.assertEqual(scan(), 1)
+        self.assertEqual(scan(), 0)
+        self.has.assert_called_once()
+        self.file.with_suffix('.lrc').write_text('local lyrics')
+        self.assertEqual(scan(), 1)
+        replacement = self.album/'new.tmp'
+        replacement.write_bytes(b'fixture')
+        replacement.replace(self.file)
+        self.assertEqual(scan(), 1)
+        self.assertEqual(self.enqueue(), 1)
 
     def test_existing_lyrics_never_requested(self):
         self.has.return_value = True

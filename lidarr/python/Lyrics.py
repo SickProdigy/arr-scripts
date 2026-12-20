@@ -181,6 +181,20 @@ def parse_result(meta, result):
     return {'status': 'success' if lines else 'missing', 'text': '\n'.join(lines)}
 
 
+def scan_signature(path):
+    def signature(file):
+        stat = file.lstat()
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns, stat.st_mtime_ns)
+
+    stamps = [signature(path)]
+    for suffix in ('.lrc', '.lyrics', '.txt'):
+        try:
+            stamps.append(signature(path.with_suffix(suffix)))
+        except FileNotFoundError:
+            stamps.append(None)
+    return json.dumps(stamps)
+
+
 class Queue:
     def __init__(self, state, clock=time.time):
         self.clock = clock
@@ -191,9 +205,10 @@ class Queue:
         self.db.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, data TEXT NOT NULL, state TEXT NOT NULL, next_run REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)')
         self.db.execute('CREATE TABLE IF NOT EXISTS cache (id TEXT PRIMARY KEY, result TEXT NOT NULL, expires REAL NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value REAL NOT NULL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS maintenance_files (path TEXT PRIMARY KEY, signature TEXT NOT NULL)')
         self.db.commit()
 
-    def enqueue(self, directory, album_id='', read=metadata, has=embedded, strict=False):
+    def enqueue(self, directory, album_id='', read=metadata, has=embedded, strict=False, incremental=False):
         directory = Path(directory).resolve()
         count = 0
         scanned = 0
@@ -206,7 +221,15 @@ class Queue:
             if scanned % 100 == 0:
                 log(f'scan progress: checked {scanned} audio files; queued {count} so far')
             try:
+                if incremental:
+                    signature = scan_signature(path)
+                    cached = self.db.execute('SELECT signature FROM maintenance_files WHERE path=?', (str(path),)).fetchone()
+                    if cached and cached[0] == signature:
+                        continue
                 if has(path):
+                    if incremental:
+                        with self.db:
+                            self.remember_scan(path, signature)
                     continue
                 meta = read(path)
                 if not meta['artist'] or not meta['title'] or meta['duration'] <= 0:
@@ -217,6 +240,8 @@ class Queue:
                 data = dict(path=str(path), meta=meta, album_id=str(album_id), local=local_lyrics(path))
                 with self.db:
                     self.db.execute("INSERT INTO jobs(id,data,state,next_run) VALUES(?,?,'pending',?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,state=CASE WHEN jobs.state='done' THEN 'pending' ELSE jobs.state END", (ident, json.dumps(data), self.clock()+30))
+                    if incremental:
+                        self.remember_scan(path, signature)
                 count += 1
             except Exception as error:
                 failures += 1
@@ -225,6 +250,9 @@ class Queue:
         if strict and failures:
             raise RuntimeError(f'lyrics enqueue incomplete: {failures} file(s) failed')
         return count
+
+    def remember_scan(self, path, signature):
+        self.db.execute('INSERT OR REPLACE INTO maintenance_files VALUES(?,?)', (str(path), signature))
 
     def save(self, ident, state, delay=0, attempt=False):
         with self.db:
@@ -407,7 +435,7 @@ def maintenance(state, root, days=30, clock=time.time):
         queue = None
         try:
             queue = Queue(state)
-            record['queued'] = queue.enqueue(root, strict=True)
+            record['queued'] = queue.enqueue(root, strict=True, incremental=True)
             record['status'] = 'complete'
         except Exception:
             record['status'] = 'failed'
