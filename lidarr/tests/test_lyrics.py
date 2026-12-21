@@ -135,6 +135,17 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(scan(), 1)
         self.assertEqual(self.enqueue(), 1)
 
+    def test_long_optional_sidecar_does_not_block_scan_or_shorter_sidecars(self):
+        self.file = self.file.rename(self.album / ('a' * 250 + '.flac'))
+        self.file.with_suffix('.txt').write_text('local words')
+        self.assertEqual(lyrics.local_lyrics(self.file), 'local words')
+        for expected in (1, 0):
+            self.assertEqual(self.q.enqueue(self.album, read=self.read, has=self.has,
+                                            strict=True, incremental=True), expected)
+        with patch.object(Path, 'lstat', side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                lyrics.sidecar_stat(self.file.with_suffix('.txt'))
+
     def test_existing_lyrics_never_requested(self):
         self.has.return_value = True
         self.assertEqual(self.enqueue(), 0)

@@ -5,7 +5,9 @@ import argparse
 from contextlib import contextmanager
 from datetime import timezone
 from email.utils import parsedate_to_datetime
+import errno
 import hashlib
+import stat
 import json
 import os
 from pathlib import Path
@@ -63,11 +65,22 @@ def embedded(path):
                if 'lyric' in str(k).casefold() or str(k).casefold().startswith(('uslt', 'sylt')) or str(k) == '\xa9lyr')
 
 
+def sidecar_stat(sidecar):
+    try:
+        return sidecar.lstat()
+    except OSError as error:
+        # A legal audio basename can exceed NAME_MAX with the longer .lyrics suffix.
+        if error.errno in (errno.ENOENT, errno.ENAMETOOLONG):
+            return None
+        raise
+
+
 def local_lyrics(path):
     for suffix in ('.lrc', '.lyrics', '.txt'):
         sidecar = path.with_suffix(suffix)
-        if sidecar.is_file() and not sidecar.is_symlink():
-            if sidecar.stat().st_size > 1024*1024:
+        info = sidecar_stat(sidecar)
+        if info and stat.S_ISREG(info.st_mode):
+            if info.st_size > 1024*1024:
                 continue
             text = sidecar.read_text(encoding='utf-8-sig').strip()
             if text:
@@ -182,16 +195,13 @@ def parse_result(meta, result):
 
 
 def scan_signature(path):
-    def signature(file):
-        stat = file.lstat()
-        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns, stat.st_mtime_ns)
+    def signature(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
 
-    stamps = [signature(path)]
+    stamps = [signature(path.lstat())]
     for suffix in ('.lrc', '.lyrics', '.txt'):
-        try:
-            stamps.append(signature(path.with_suffix(suffix)))
-        except FileNotFoundError:
-            stamps.append(None)
+        info = sidecar_stat(path.with_suffix(suffix))
+        stamps.append(signature(info) if info else None)
     return json.dumps(stamps)
 
 
