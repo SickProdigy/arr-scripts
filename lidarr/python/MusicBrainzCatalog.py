@@ -107,6 +107,18 @@ def helper_result(output):
 
 
 def scan(force=False, artist_mbid=None):
+    import fcntl
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    directory = os.open(STATE_DIR, os.O_RDONLY)
+    try:
+        # Manual artist jobs wait for the current batch; they never race its state writes.
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        return scan_locked(force, artist_mbid)
+    finally:
+        os.close(directory)
+
+
+def scan_locked(force, artist_mbid):
     config = read_config()
     if config.get("enableMusicBrainzCatalog", "false").lower() != "true" and not force:
         print("MusicBrainz catalog review is disabled")
@@ -116,6 +128,13 @@ def scan(force=False, artist_mbid=None):
     country = config.get("musicBrainzCatalogCountry", "US").upper()
     now = int(time.time())
     state = load_state()
+    if now < state.get("outage_until", 0):
+        message = "MusicBrainz is cooling down until " + time.strftime(
+            "%Y-%m-%d %H:%M UTC", time.gmtime(state["outage_until"]))
+        if force or artist_mbid:
+            raise RuntimeError(message)
+        print(message)
+        return 0
     records = state.setdefault("artists", {})
     active_ids = set()
     candidates = []
@@ -159,7 +178,10 @@ def scan(force=False, artist_mbid=None):
         selected = due[:slots]
         selected.extend(retries[:batch - len(selected)])
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    attempted = 0
+    consecutive_busy = 0
     for _, mbid, record in selected:
+        attempted += 1
         report = STATE_DIR / f"{mbid}.html"
         command = ["musicbrainz-new-artist", record["apple_url"], "--artist-mbid", mbid,
                    "--country", country, "--output", str(report)]
@@ -168,6 +190,7 @@ def scan(force=False, artist_mbid=None):
             if completed.returncode:
                 raise RuntimeError((completed.stderr or completed.stdout or "helper failed").strip()[-1000:])
             result = helper_result(completed.stdout)
+            consecutive_busy = 0
             record.update({
                 "status": "review" if int(result.get("release_seeds") or 0) else "current",
                 "apple_releases": int(result.get("apple_releases") or 0),
@@ -179,11 +202,17 @@ def scan(force=False, artist_mbid=None):
             })
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             record.update({"status": "error", "scanned_at": int(time.time()), "error": str(error)})
+            busy = re.search(r"(?:429|503) (?:Client|Server) Error:[^\n]*https://musicbrainz\.org/", str(error))
+            consecutive_busy = consecutive_busy + 1 if busy else 0
+        if consecutive_busy >= 2:
+            state["outage_until"] = int(time.time()) + 3600
+            print("Two consecutive MusicBrainz availability failures; pausing comparisons for one hour.", flush=True)
+            break
         save_state(state)
     state.update({"last_run": now, "monitored_artists": monitored,
                   "eligible_artists": len(candidates), "missing_apple_links": missing_links})
     save_state(state)
-    print(json.dumps({"scanned": len(selected), "monitored": monitored,
+    print(json.dumps({"scanned": attempted, "monitored": monitored,
                       "eligible": len(candidates), "missing_apple_links": missing_links}))
     return 0
 

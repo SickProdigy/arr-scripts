@@ -85,6 +85,20 @@ class MusicBrainzCatalogTests(unittest.TestCase):
             self.assertEqual([call.args[0][3] for call in run.call_args_list], ["2", "0"])
             self.assertFalse(catalog.load_state()["artists"]["retired"]["monitored"])
 
+    def test_outage_stops_batch_and_persists_pause(self):
+        artists = [{"foreignArtistId": str(i), "artistName": str(i), "monitored": True,
+                    "links": [{"url": f"https://music.apple.com/us/artist/{i}"}]} for i in range(5)]
+        busy = mock.Mock(returncode=1, stderr="503 Server Error: unavailable for url: https://musicbrainz.org/ws/2/release")
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(catalog, "STATE_DIR", Path(root)), \
+             mock.patch.object(catalog, "STATE_FILE", Path(root) / "state.json"), \
+             mock.patch.object(catalog, "read_config", return_value={"enableMusicBrainzCatalog": "true"}), \
+             mock.patch.object(catalog, "lidarr_artists", return_value=artists), \
+             mock.patch.object(catalog.subprocess, "run", return_value=busy) as run:
+            catalog.scan()
+            catalog.scan()
+            self.assertEqual(2, run.call_count)
+            self.assertNotIn("scanned_at", catalog.load_state()["artists"]["2"])
+
     def test_specific_artist_scan_ignores_batch_order_and_due_date(self):
         first = {"monitored": True, "foreignArtistId": "11111111-1111-1111-1111-111111111111",
                  "artistName": "First", "links": [{"url": "https://music.apple.com/us/artist/1"}]}

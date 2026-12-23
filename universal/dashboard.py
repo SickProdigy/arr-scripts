@@ -472,6 +472,19 @@ def catalog_artist_task(config, mbid):
 
 
 def mark_catalog_submitted(mbid):
+    import fcntl
+    directory = os.open(MUSICBRAINZ_CATALOG_DIR, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("A catalog scan is running. Mark submitted when it finishes.") from error
+        return mark_catalog_submitted_locked(mbid)
+    finally:
+        os.close(directory)
+
+
+def mark_catalog_submitted_locked(mbid):
     if not isinstance(mbid, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", mbid):
         raise ValueError("Unknown catalog report")
     state_file = MUSICBRAINZ_CATALOG_DIR / "state.json"
