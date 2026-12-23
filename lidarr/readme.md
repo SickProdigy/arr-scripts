@@ -45,6 +45,8 @@ can run ReplayGain, lyrics, ratings, release-group, and library-audit tasks whil
 showing their status and logs. It is disabled by default and uses container port
 `8687` when enabled; Lidarr continues using `8686`.
 
+On the MusicBrainz tab, paste an Apple Music artist URL to open a prefilled artist editor or compare its releases. Review possible duplicates before saving in MusicBrainz.
+
 ### Optional Soulseek downloads
 
 To download missing albums through Soulseek, run slskd or Nicotine+ with its

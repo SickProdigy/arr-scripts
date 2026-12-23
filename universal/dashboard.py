@@ -406,6 +406,30 @@ def musicbrainz_catalog_status(config, query="", page=1, page_size=10, status="r
             "artists": filtered[offset:offset + page_size]}
 
 
+def apple_artist_source(server, value):
+    if server.app != "lidarr":
+        raise ValueError("Apple Music artist reviews require Lidarr")
+    parsed = urlparse(value.strip() if isinstance(value, str) else "")
+    match = re.fullmatch(r"/([a-zA-Z]{2})/artist/(?:[^/]+/)?([0-9]{1,20})/?", parsed.path)
+    if parsed.scheme != "https" or parsed.netloc.lower() != "music.apple.com" or not match:
+        raise ValueError("Paste an Apple Music artist link, including its storefront")
+    country, artist_id = match.groups()
+    return country.lower(), artist_id, f"https://music.apple.com/{country.lower()}/artist/{artist_id}"
+
+
+def start_apple_artist_review(server, value):
+    country, artist_id, source = apple_artist_source(server, value)
+    command = shutil.which("musicbrainz-new-artist")
+    if not command:
+        raise ValueError("The musicbrainz-new-artist helper is not installed")
+    token = uuid.uuid4().hex
+    output = MUSICBRAINZ_CATALOG_DIR / "apple-artists" / (token + ".html")
+    task = {"name": f"Apple Music artist {artist_id} ({country.upper()})", "enabled": True,
+            "command": [command, source,
+                        "--country", country.lower(), f"--output={output}"]}
+    return server.store.start("apple-artist-" + token, task, "apple-artist-")
+
+
 def catalog_artist_task(config, mbid):
     if not truthy(config.get("enableMusicBrainzCatalog")):
         raise ValueError("MusicBrainz catalog review is disabled")
@@ -826,7 +850,10 @@ HTML = r'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport
 <section id="overview" class="page active"><h1>Overview</h1><div class="muted">Current Lidarr automation, queues, and recent activity</div><div class="cards" id="overviewCards"></div><h2>Streaming accounts</h2><div class="cards" id="streamingCards"></div></section>
 <section id="tasks" class="page"><h1>Tasks</h1><div class="muted">Scheduled maintenance and manual library workflows</div><h2>Scheduled</h2><table><thead><tr><th>Name</th><th>Interval</th><th>Last execution</th><th class="hide-mobile">Last duration</th><th>Next execution</th><th></th></tr></thead><tbody id="scheduled"></tbody></table><h2>Manual workflows</h2><table><thead><tr><th>Name</th><th>Last execution</th><th>Status</th><th></th></tr></thead><tbody id="manual"></tbody></table><h2>Queue</h2><table><thead><tr><th>Name</th><th>Status</th><th>Started</th><th>Duration</th><th></th></tr></thead><tbody id="jobs"></tbody></table></section>
 <section id="ratings" class="page"><h1>Ratings</h1><div class="muted">SonicRatings imports provider ratings into Navidrome or another Subsonic server</div><div class="cards" id="ratingsStatus"></div><h2>Rating workflows</h2><table><tbody id="ratingsTasks"></tbody></table></section>
-<section id="musicbrainz" class="page"><h1>MusicBrainz</h1><div class="muted">Contribute metadata from monitored Lidarr music with review before submission</div><div class="cards" id="mbStatus"></div><h2>Contribution workflows</h2><table><tbody id="mbTasks"></tbody></table><h2>Missing catalog entries</h2><div class="cards" id="catalogStatus"></div><div class="toolbar catalog-tools"><input id="catalogSearch" placeholder="Search monitored artist or MusicBrainz ID" onkeydown="if(event.key==='Enter')searchCatalog()"><select id="catalogFilter" onchange="filterCatalog(this.value)"><option value="review">Ready for review</option><option value="awaiting-verification">Awaiting verification</option><option value="error">Scan failed</option><option value="current">Already synchronized</option><option value="missing-apple-link">Missing Apple Music link</option><option value="unscanned">Not scanned yet</option><option value="all">All monitored artists</option></select><button class="primary" onclick="searchCatalog()">Search</button><button onclick="clearCatalogSearch()">Clear</button></div><table><thead><tr><th>Artist</th><th>Catalog comparison</th><th>Last scan</th><th></th></tr></thead><tbody id="catalogRows"></tbody></table><div class="pagination"><button id="catalogPrev" onclick="catalogTurn(-1)">Previous</button><span id="catalogPage"></span><button id="catalogNext" onclick="catalogTurn(1)">Next</button></div></section>
+<section id="musicbrainz" class="page"><h1>MusicBrainz</h1><div class="muted">Contribute metadata from monitored Lidarr music with review before submission</div><div class="cards" id="mbStatus"></div><div id="appleArtistReview" hidden><h2>Add an artist from Apple Music</h2>
+<form onsubmit="prepareAppleArtist(event)"><label>Apple Music artist URL <input id="appleArtistUrl" type="url" required></label>
+<button class="primary" value="editor">Open prefilled artist editor</button>
+<button value="catalog">Compare releases</button></form><div id="appleArtistJobs"></div></div><h2>Contribution workflows</h2><table><tbody id="mbTasks"></tbody></table><h2>Missing catalog entries</h2><div class="cards" id="catalogStatus"></div><div class="toolbar catalog-tools"><input id="catalogSearch" placeholder="Search monitored artist or MusicBrainz ID" onkeydown="if(event.key==='Enter')searchCatalog()"><select id="catalogFilter" onchange="filterCatalog(this.value)"><option value="review">Ready for review</option><option value="awaiting-verification">Awaiting verification</option><option value="error">Scan failed</option><option value="current">Already synchronized</option><option value="missing-apple-link">Missing Apple Music link</option><option value="unscanned">Not scanned yet</option><option value="all">All monitored artists</option></select><button class="primary" onclick="searchCatalog()">Search</button><button onclick="clearCatalogSearch()">Clear</button></div><table><thead><tr><th>Artist</th><th>Catalog comparison</th><th>Last scan</th><th></th></tr></thead><tbody id="catalogRows"></tbody></table><div class="pagination"><button id="catalogPrev" onclick="catalogTurn(-1)">Previous</button><span id="catalogPage"></span><button id="catalogNext" onclick="catalogTurn(1)">Next</button></div></section>
 <section id="configuration" class="page"><h1>Configuration</h1><div class="muted">Edit arr-scripts and Beets configuration. A timestamped backup is created on every save.</div><div class="toolbar"><select id="configFile" onchange="renderConfig()"><option value="extended">extended.conf settings</option><option value="beets">Beets - post-import enrichment</option><option value="genre-whitelist">Beets genre whitelist</option></select><span class="muted" id="configState"></span></div><div id="config"></div><textarea id="configEditor" class="editor" hidden spellcheck="false"></textarea><div class="toolbar"><button class="primary" onclick="saveConfig()">Save changes</button></div></section>
 <section id="logs" class="page"><h1>Logs</h1><div class="toolbar"><select id="logSelect"></select><input id="logFilter" placeholder="Filter displayed log" oninput="renderLog()"><button onclick="loadLog()">Refresh</button></div><pre id="log">Select a log.</pre></section>
 </main></div><script>
@@ -853,6 +880,27 @@ async function cancelTidal(){try{await api('/api/streaming-auth/tidal/cancel',{m
 async function saveDeezer(){const value=document.querySelector('#deezerArl')?.value||'';try{await api('/api/streaming-auth/deezer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({arl:value})});note('Deezer ARL saved');await renderStreaming()}catch(e){note(e.message)}}
 async function renderRatings(){try{const r=await api('/api/ratings');document.querySelector('#ratingsStatus').innerHTML=`<div class="card"><strong>Automation</strong><span class="${r.enabled?'completed':'failed'}">${r.enabled?'Enabled':'Disabled'}</span></div><div class="card"><strong>Subsonic server</strong><span class="${r.server_configured?'completed':'failed'}">${r.server_configured?'Configured':'Not configured'}</span></div><div class="card"><strong>Fallback order</strong>${esc(providerOrder(r.providers))}</div><div class="card"><strong>Pending imported albums</strong><span class="metric">${r.pending_jobs}</span></div><div class="card"><strong>Last activity</strong>${when(r.last_activity)}</div>`;document.querySelector('#ratingsTasks').innerHTML=Object.entries(workflows('ratings')).map(([name,ts])=>`<tr><td>${esc(name)}<div class="muted">${esc(ts[0].description)}</div></td><td>${taskButtons(ts)}</td></tr>`).join('')||'<tr><td class="empty">No rating workflows available.</td></tr>'}catch(e){note(e.message)}}
 async function renderMusicBrainz(){try{const params=new URLSearchParams({catalog_query:catalogQuery,catalog_page:String(catalogPage),catalog_status:catalogStatus}),m=await api('/api/musicbrainz?'+params),c=m.catalog;catalogPage=c.page;catalogPages=c.pages;document.querySelector('#catalogSearch').value=catalogQuery;document.querySelector('#catalogFilter').value=catalogStatus;document.querySelector('#mbStatus').innerHTML=`<div class="card"><strong>Helper</strong><span class="${m.enabled?'completed':'failed'}">${m.enabled?'Enabled':'Disabled'}</span></div><div class="card"><strong>Account</strong>${esc(m.username||'Not configured')}</div><div class="card"><strong>Authentication</strong><span class="${m.authenticated?'completed':'failed'}">${esc(m.authentication)}</span></div><div class="card"><strong>Submitted recording ratings</strong><span class="metric">${m.submitted_ratings}</span><span class="muted">${m.last_rating_submission?'Last submission '+relative(m.last_rating_submission):'No submissions recorded'}</span></div><div class="card"><strong>Pending genre jobs</strong><span class="metric">${m.genre_jobs}</span></div><div class="card"><strong>Pending rating jobs</strong><span class="metric">${m.rating_jobs}</span></div>`;document.querySelector('#mbTasks').innerHTML=Object.entries(workflows('musicbrainz')).map(([name,ts])=>`<tr><td>${esc(name)}<div class="muted">${esc(ts[0].description)}</div></td><td>${taskButtons(ts)}</td></tr>`).join('');document.querySelector('#catalogStatus').innerHTML=`<div class="card"><strong>Catalog scan</strong><span class="${c.enabled?'completed':'failed'}">${c.enabled?'Enabled':'Disabled'}</span><div class="muted">${c.last_run?'Last run '+relative(c.last_run):'Not run yet'}</div></div><div class="card"><strong>Ready for review</strong><span class="metric">${c.review_count}</span><span class="muted">${c.awaiting_count} awaiting verification</span></div><div class="card"><strong>Eligible monitored artists</strong><span class="metric">${c.eligible_artists}</span><span class="muted">${c.missing_apple_links} without Apple Music links</span></div>`;const labels={review:r=>r.release_seeds+' possible missing','awaiting-verification':()=> 'Awaiting MusicBrainz verification',current:()=> 'No missing releases',error:()=> 'Scan failed','missing-apple-link':()=> 'Missing Apple Music relationship',unscanned:()=> 'Not scanned yet'};document.querySelector('#catalogRows').innerHTML=c.artists.map(r=>`<tr><td>${esc(r.artist)}<div class="muted">${esc(r.mbid)}</div></td><td><span class="${r.status==='error'?'failed':r.status==='review'?'running':'completed'}">${esc((labels[r.status]||(()=>r.status))(r))}</span><div class="muted">${r.apple_releases} Apple Music · ${r.musicbrainz_releases} exact MusicBrainz${r.submitted_at?' · marked submitted '+relative(r.submitted_at):''}${r.error?' · '+esc(r.error):''}</div></td><td>${when(r.scanned_at)}</td><td><div class="actions">${r.report?`<a class="button" target="_blank" rel="noopener noreferrer" href="/api/musicbrainz-catalog/report?id=${encodeURIComponent(r.mbid)}">Review</a>`:''}${r.status==='review'?`<button onclick="markCatalogSubmitted('${esc(r.mbid)}')">Mark submitted</button>`:''}<button ${r.scannable?'':'disabled'} onclick="rescanCatalogArtist('${esc(r.mbid)}')">Rescan</button></div></td></tr>`).join('')||'<tr><td colspan="4" class="empty">No artists match this search and status filter.</td></tr>';document.querySelector('#catalogPage').textContent=`Page ${c.page} of ${c.pages} · ${c.filtered_count} artists`;document.querySelector('#catalogPrev').disabled=c.page<=1;document.querySelector('#catalogNext').disabled=c.page>=c.pages}catch(e){note(e.message)}}
+async function prepareAppleArtist(event){
+    event.preventDefault();
+    try {
+        const editor=event.submitter?.value!=='catalog';
+        const result=await api(editor?'/api/apple-artist/editor':'/api/apple-artist',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({url:document.querySelector('#appleArtistUrl').value})});
+        if(editor){location.assign(result.url);return}
+        await refresh();
+    } catch(e){note(e.message)}
+}
+function renderAppleArtists(){
+    document.querySelector('#appleArtistReview').hidden=state.app!=='lidarr';
+    const jobs=state.jobs.filter(job=>job.task.startsWith('apple-artist-'));
+    document.querySelector('#appleArtistJobs').innerHTML=jobs.map(job=>{
+        const token=job.task.slice('apple-artist-'.length);
+        const action=job.status==='completed'
+            ? `<a href="/api/apple-artist/report?id=${encodeURIComponent(token)}" target="_blank" rel="noopener">Open review</a>`
+            : `<button onclick="showJob('${esc(job.id)}')">Log</button>`;
+        return `<p>${esc(job.name)} · ${esc(job.status)} · ${action}</p>`;
+    }).join('');
+}
 function searchCatalog(){catalogQuery=document.querySelector('#catalogSearch').value.trim();if(catalogQuery&&catalogStatus==='review'){catalogStatus='all';document.querySelector('#catalogFilter').value='all'}catalogPage=1;renderMusicBrainz()}
 function clearCatalogSearch(){catalogQuery='';catalogPage=1;document.querySelector('#catalogSearch').value='';renderMusicBrainz()}
 function filterCatalog(value){catalogStatus=value;catalogPage=1;renderMusicBrainz()}
@@ -864,7 +912,7 @@ function clearSecret(key){configChanges[key]='';const e=document.querySelector(`
 async function saveConfig(){const selected=document.querySelector('#configFile').value;try{let d;if(selected==='extended'){if(!Object.keys(configChanges).length)return note('No configuration changes');d=await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({changes:configChanges})})}else{const content=document.querySelector('#configEditor').value;if(content===configFileContent)return note('No configuration changes');d=await api('/api/config-file',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:selected,content})})}note('Configuration saved; backup: '+d.backup);await renderConfig();await refresh()}catch(e){note(e.message)}}
 async function start(id){try{await api('/api/jobs/'+encodeURIComponent(id),{method:'POST'});await refresh()}catch(e){note(e.message)}}
 async function stop(id){try{await api('/api/jobs/'+encodeURIComponent(id)+'/stop',{method:'POST'});await refresh()}catch(e){note(e.message)}}
-async function refresh(){try{state=await api('/api/status');document.querySelector('#app').textContent=state.app.toUpperCase();document.querySelector('#updated').textContent='Updated '+new Date().toLocaleTimeString();renderTasks();const s=document.querySelector('#logSelect'),old=s.value;s.innerHTML=Object.entries(state.logs).map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join('');if([...s.options].some(o=>o.value===old))s.value=old;if(document.querySelector('#overview').classList.contains('active')){renderOverview();renderStreaming()}if(document.querySelector('#ratings').classList.contains('active'))renderRatings();if(document.querySelector('#musicbrainz').classList.contains('active'))renderMusicBrainz()}catch(e){note(e.message)}}
+async function refresh(){try{state=await api('/api/status');renderAppleArtists();document.querySelector('#app').textContent=state.app.toUpperCase();document.querySelector('#updated').textContent='Updated '+new Date().toLocaleTimeString();renderTasks();const s=document.querySelector('#logSelect'),old=s.value;s.innerHTML=Object.entries(state.logs).map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join('');if([...s.options].some(o=>o.value===old))s.value=old;if(document.querySelector('#overview').classList.contains('active')){renderOverview();renderStreaming()}if(document.querySelector('#ratings').classList.contains('active'))renderRatings();if(document.querySelector('#musicbrainz').classList.contains('active'))renderMusicBrainz()}catch(e){note(e.message)}}
 async function loadLog(){try{activeJobLog='';const id=document.querySelector('#logSelect').value;if(!id)return;rawLog=(await api('/api/log?name='+encodeURIComponent(id)+'&lines=500')).content||'Log is empty or has not been created.';renderLog()}catch(e){note(e.message)}}
 function renderLog(){const q=document.querySelector('#logFilter').value.toLowerCase();const text=q?rawLog.split('\n').filter(line=>line.toLowerCase().includes(q)).join('\n'):rawLog;const p=document.querySelector('#log');p.textContent=text;p.scrollTop=p.scrollHeight}
 async function showJob(id){showPage('logs');try{activeJobLog=id;rawLog=(await api('/api/job-log?id='+encodeURIComponent(id)+'&lines=500')).content||'Log is empty.';renderLog()}catch(e){note(e.message)}}
@@ -958,12 +1006,14 @@ class Handler(BaseHTTPRequestHandler):
                 query.get("catalog_query", [""])[0],
                 query.get("catalog_page", ["1"])[0],
                 query.get("catalog_status", ["review"])[0]))
-        if parsed.path == "/api/musicbrainz-catalog/report":
+        if parsed.path in {"/api/musicbrainz-catalog/report", "/api/apple-artist/report"}:
             mbid = query.get("id", [""])[0]
-            if not re.fullmatch(r"[0-9a-fA-F-]{36}", mbid):
+            apple_report = parsed.path == "/api/apple-artist/report"
+            directory = MUSICBRAINZ_CATALOG_DIR / "apple-artists" if apple_report else MUSICBRAINZ_CATALOG_DIR
+            if not re.fullmatch(r"[0-9a-f]{32}" if apple_report else r"[0-9a-fA-F-]{36}", mbid):
                 return self._send({"error": "Unknown report"}, HTTPStatus.NOT_FOUND)
             try:
-                return self._send((MUSICBRAINZ_CATALOG_DIR / (mbid + ".html")).read_text(encoding="utf-8"),
+                return self._send((directory / (mbid + ".html")).read_text(encoding="utf-8"),
                                   content_type="text/html",
                                   csp="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src https: data:; form-action https://musicbrainz.org")
             except OSError:
@@ -1033,6 +1083,27 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 record = mark_catalog_submitted(self._json_body().get("mbid"))
                 return self._send({"saved": True, "submitted_at": record["submitted_at"]})
+            except (OSError, ValueError) as error:
+                return self._send({"error": str(error)}, HTTPStatus.CONFLICT)
+        if path == "/api/apple-artist/editor":
+            try:
+                country, artist_id, source = apple_artist_source(self.server, self._json_body().get("url"))
+                from musicbrainz_helper.new_artist import AppleClient, artist_create_url
+                resolved_id, name = AppleClient(country).resolve_artist(source)
+                if resolved_id != int(artist_id):
+                    raise ValueError("Apple returned a different artist")
+                return self._send({"url": artist_create_url(name, resolved_id, country)})
+            except ImportError:
+                return self._send({"error": "Install musicbrainz-helper in Lidarr"}, HTTPStatus.SERVICE_UNAVAILABLE)
+            except ValueError as error:
+                return self._send({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+            except (OSError, RuntimeError):
+                return self._send({"error": "Apple Music artist lookup failed. Check the link and retry."},
+                                  HTTPStatus.BAD_GATEWAY)
+        if path == "/api/apple-artist":
+            try:
+                job = start_apple_artist_review(self.server, self._json_body().get("url"))
+                return self._send(job, HTTPStatus.ACCEPTED)
             except (OSError, ValueError) as error:
                 return self._send({"error": str(error)}, HTTPStatus.CONFLICT)
         if path == "/api/musicbrainz-catalog/scan":
