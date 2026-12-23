@@ -4,7 +4,6 @@ import json
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock
 from pathlib import Path
 
 
@@ -15,18 +14,6 @@ SPEC.loader.exec_module(DASHBOARD)
 
 
 class DashboardTests(unittest.TestCase):
-    def test_apple_artist_relationship_lookup(self):
-        client = Mock()
-        mbid = "70000000-0000-4000-8000-000000000001"
-        client.request_json.side_effect = [
-            {"relations": []},
-            {"relations": [{"target-type": "artist", "artist": {"id": mbid}}]},
-        ]
-        self.assertEqual(DASHBOARD.linked_musicbrainz_artist(client, ["canonical", "pasted"]), mbid)
-        client.request_json.side_effect = OSError("busy")
-        with self.assertRaisesRegex(RuntimeError, "lookup failed"):
-            DASHBOARD.linked_musicbrainz_artist(client, ["canonical"])
-
     def test_config_parser_ignores_comments_and_keeps_empty_values(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "extended.conf"
@@ -261,6 +248,10 @@ class DashboardTests(unittest.TestCase):
                 found = DASHBOARD.musicbrainz_catalog_status({}, "Artist 17", 1, 10, "all")
                 self.assertEqual((19, 2, 10), (first["filtered_count"], first["pages"], len(first["artists"])))
                 self.assertEqual(9, len(second["artists"]))
+                most = DASHBOARD.musicbrainz_catalog_status({}, page=2, sort="most")
+                self.assertEqual(9, most["artists"][0]["release_seeds"])
+                reverse = DASHBOARD.musicbrainz_catalog_status({}, sort="za")
+                self.assertEqual("Artist 18", reverse["artists"][0]["artist"])
                 self.assertEqual("Artist 17", found["artists"][0]["artist"])
             finally:
                 DASHBOARD.MUSICBRAINZ_CATALOG_DIR = old

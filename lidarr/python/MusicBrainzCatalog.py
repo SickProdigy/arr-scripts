@@ -61,7 +61,7 @@ def lidarr_connection(path=LIDARR_CONFIG):
 def lidarr_artists():
     base, api_key = lidarr_connection()
     request = urllib.request.Request(base + "/api/v1/artist", headers={"X-Api-Key": api_key})
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=120) as response:
         value = json.load(response)
     if not isinstance(value, list):
         raise RuntimeError("Lidarr returned an invalid artist list")
@@ -117,6 +117,7 @@ def scan(force=False, artist_mbid=None):
     now = int(time.time())
     state = load_state()
     records = state.setdefault("artists", {})
+    active_ids = set()
     candidates = []
     monitored = 0
     missing_links = 0
@@ -127,6 +128,7 @@ def scan(force=False, artist_mbid=None):
         mbid = str(artist.get("foreignArtistId") or "").strip()
         if not mbid:
             continue
+        active_ids.add(mbid)
         record = records.setdefault(mbid, {})
         record["artist"] = artist.get("artistName") or artist.get("sortName") or mbid
         record["apple_url"] = apple_url(artist)
@@ -134,10 +136,11 @@ def scan(force=False, artist_mbid=None):
             missing_links += 1
             record["status"] = "missing-apple-link"
             continue
-        # Failed comparisons should join the next batch instead of waiting the
-        # full successful-rescan interval (for example after a helper update).
-        scanned_at = 0 if record.get("status") == "error" else int(record.get("scanned_at") or 0)
-        candidates.append((scanned_at, mbid, record))
+        if record.get("status") == "missing-apple-link":
+            record["status"] = "unscanned"
+        candidates.append((int(record.get("scanned_at") or 0), mbid, record))
+    for mbid, record in records.items():
+        record["monitored"] = mbid in active_ids
     candidates.sort(key=lambda row: (row[0], row[2]["artist"].casefold()))
     due_before = now - days * 86400
     if artist_mbid:
@@ -148,7 +151,13 @@ def scan(force=False, artist_mbid=None):
                 raise RuntimeError("Selected artist has no Apple Music relationship")
             raise RuntimeError("Selected monitored artist is unavailable for catalog scanning")
     else:
-        selected = [row for row in candidates if force or row[0] < due_before][:batch]
+        retries = [row for row in candidates if row[2].get("status") == "error"]
+        due = [row for row in candidates if row[2].get("status") != "error"
+               and (force or not row[2].get("status") or row[2]["status"] == "unscanned" or row[0] < due_before)]
+        # Reserve at most one retry while other artists are waiting. Oldest failures go first.
+        slots = batch - int(bool(retries and due and batch > 1))
+        selected = due[:slots]
+        selected.extend(retries[:batch - len(selected)])
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     for _, mbid, record in selected:
         report = STATE_DIR / f"{mbid}.html"

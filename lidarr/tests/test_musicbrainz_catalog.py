@@ -69,6 +69,22 @@ class MusicBrainzCatalogTests(unittest.TestCase):
                 self.assertEqual(0, catalog.scan())
             run.assert_called_once()
 
+    def test_repeated_failures_leave_room_for_unscanned_artists(self):
+        artists = [{"foreignArtistId": str(i), "artistName": f"Artist {i}", "monitored": True,
+                    "links": [{"url": f"https://music.apple.com/us/artist/{i}"}]} for i in range(4)]
+        records = {str(i): {"status": "error", "scanned_at": 100 + i} for i in (0, 1)}
+        records["retired"] = {"artist": "Retired"}
+        config = {"enableMusicBrainzCatalog": "true", "musicBrainzCatalogBatchSize": "2"}
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(catalog, "STATE_DIR", Path(root)), \
+             mock.patch.object(catalog, "STATE_FILE", Path(root) / "state.json"), \
+             mock.patch.object(catalog, "read_config", return_value=config), \
+             mock.patch.object(catalog, "lidarr_artists", return_value=artists), \
+             mock.patch.object(catalog.subprocess, "run", return_value=mock.Mock(returncode=1, stderr="busy")) as run:
+            catalog.save_state({"artists": records})
+            catalog.scan()
+            self.assertEqual([call.args[0][3] for call in run.call_args_list], ["2", "0"])
+            self.assertFalse(catalog.load_state()["artists"]["retired"]["monitored"])
+
     def test_specific_artist_scan_ignores_batch_order_and_due_date(self):
         first = {"monitored": True, "foreignArtistId": "11111111-1111-1111-1111-111111111111",
                  "artistName": "First", "links": [{"url": "https://music.apple.com/us/artist/1"}]}
