@@ -47,7 +47,7 @@ showing their status and logs. It is disabled by default and uses container port
 
 On the MusicBrainz tab, paste an Apple Music artist URL and choose **Find or add artist**. A matching Apple Music relationship opens the existing artist. If the lookup succeeds without a match, the dashboard opens the prefilled artist editor. **Compare releases** uses the linked artist when available. Review possible duplicates before saving in MusicBrainz.
 
-The missing-catalog worker checks a small batch hourly. To prioritize a monitored artist with an Apple Music link, search for them in **Missing catalog entries** and select **Rescan**. Two consecutive MusicBrainz 503 or rate-limit failures pause comparisons for one hour.
+The missing-catalog worker checks a small batch hourly. To prioritize a monitored artist with an Apple Music link, search for them in **Monitored artist catalog** and select **Scan now** or **Rescan**. Two consecutive MusicBrainz 503 or rate-limit failures pause comparisons for one hour.
 
 ### Optional Soulseek downloads
 
