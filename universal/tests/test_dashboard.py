@@ -4,6 +4,7 @@ import json
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock
 from pathlib import Path
 
 
@@ -14,6 +15,18 @@ SPEC.loader.exec_module(DASHBOARD)
 
 
 class DashboardTests(unittest.TestCase):
+    def test_apple_artist_relationship_lookup(self):
+        client = Mock()
+        mbid = "70000000-0000-4000-8000-000000000001"
+        client.request_json.side_effect = [
+            {"relations": []},
+            {"relations": [{"target-type": "artist", "artist": {"id": mbid}}]},
+        ]
+        self.assertEqual(DASHBOARD.linked_musicbrainz_artist(client, ["canonical", "pasted"]), mbid)
+        client.request_json.side_effect = OSError("busy")
+        with self.assertRaisesRegex(RuntimeError, "lookup failed"):
+            DASHBOARD.linked_musicbrainz_artist(client, ["canonical"])
+
     def test_config_parser_ignores_comments_and_keeps_empty_values(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "extended.conf"

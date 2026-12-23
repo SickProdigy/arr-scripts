@@ -45,7 +45,7 @@ can run ReplayGain, lyrics, ratings, release-group, and library-audit tasks whil
 showing their status and logs. It is disabled by default and uses container port
 `8687` when enabled; Lidarr continues using `8686`.
 
-On the MusicBrainz tab, paste an Apple Music artist URL to open a prefilled artist editor or compare its releases. Review possible duplicates before saving in MusicBrainz.
+On the MusicBrainz tab, paste an Apple Music artist URL and choose **Find or add artist**. A matching Apple Music relationship opens the existing artist. If the lookup succeeds without a match, the dashboard opens the prefilled artist editor. **Compare releases** uses the linked artist when available. Review possible duplicates before saving in MusicBrainz.
 
 ### Optional Soulseek downloads
 

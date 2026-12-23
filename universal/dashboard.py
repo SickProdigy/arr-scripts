@@ -417,16 +417,46 @@ def apple_artist_source(server, value):
     return country.lower(), artist_id, f"https://music.apple.com/{country.lower()}/artist/{artist_id}"
 
 
+def linked_musicbrainz_artist(client, resources):
+    """Resolve Apple URLs through their artist relationships, never by display name."""
+    artists = set()
+    for resource in dict.fromkeys(resources):
+        try:
+            record = client.request_json("url", {"resource": resource, "inc": "artist-rels", "fmt": "json"})
+        except OSError as error:
+            if getattr(getattr(error, "response", None), "status_code", None) == 404:
+                continue
+            raise RuntimeError("MusicBrainz relationship lookup failed. Try again later.") from error
+        for relation in record["relations"]:
+            if relation.get("target-type") == "artist" and not relation.get("ended"):
+                artists.add(str(uuid.UUID(relation["artist"]["id"])))
+    if len(artists) > 1:
+        raise ValueError("These Apple Music links identify multiple MusicBrainz artists. Review them on MusicBrainz.")
+    return next(iter(artists), None)
+
+
+def apple_artist_match(value, source, artist_id):
+    from musicbrainz_helper.new_artist import MusicBrainzClient
+    pasted = urlparse(value.strip())
+    return linked_musicbrainz_artist(MusicBrainzClient(), [
+        source, "https://music.apple.com" + pasted.path.rstrip("/"),
+        f"https://music.apple.com/us/artist/{artist_id}", f"https://music.apple.com/artist/{artist_id}",
+    ])
+
+
 def start_apple_artist_review(server, value):
     country, artist_id, source = apple_artist_source(server, value)
     command = shutil.which("musicbrainz-new-artist")
     if not command:
         raise ValueError("The musicbrainz-new-artist helper is not installed")
+    mbid = apple_artist_match(value, source, artist_id)
     token = uuid.uuid4().hex
     output = MUSICBRAINZ_CATALOG_DIR / "apple-artists" / (token + ".html")
     task = {"name": f"Apple Music artist {artist_id} ({country.upper()})", "enabled": True,
             "command": [command, source,
                         "--country", country.lower(), f"--output={output}"]}
+    if mbid:
+        task["command"].extend(["--artist-mbid", mbid])
     return server.store.start("apple-artist-" + token, task, "apple-artist-")
 
 
@@ -852,7 +882,7 @@ HTML = r'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport
 <section id="ratings" class="page"><h1>Ratings</h1><div class="muted">SonicRatings imports provider ratings into Navidrome or another Subsonic server</div><div class="cards" id="ratingsStatus"></div><h2>Rating workflows</h2><table><tbody id="ratingsTasks"></tbody></table></section>
 <section id="musicbrainz" class="page"><h1>MusicBrainz</h1><div class="muted">Contribute metadata from monitored Lidarr music with review before submission</div><div class="cards" id="mbStatus"></div><div id="appleArtistReview" hidden><h2>Add an artist from Apple Music</h2>
 <form onsubmit="prepareAppleArtist(event)"><label>Apple Music artist URL <input id="appleArtistUrl" type="url" required></label>
-<button class="primary" value="editor">Open prefilled artist editor</button>
+<button class="primary" value="editor">Find or add artist</button>
 <button value="catalog">Compare releases</button></form><div id="appleArtistJobs"></div></div><h2>Contribution workflows</h2><table><tbody id="mbTasks"></tbody></table><h2>Missing catalog entries</h2><div class="cards" id="catalogStatus"></div><div class="toolbar catalog-tools"><input id="catalogSearch" placeholder="Search monitored artist or MusicBrainz ID" onkeydown="if(event.key==='Enter')searchCatalog()"><select id="catalogFilter" onchange="filterCatalog(this.value)"><option value="review">Ready for review</option><option value="awaiting-verification">Awaiting verification</option><option value="error">Scan failed</option><option value="current">Already synchronized</option><option value="missing-apple-link">Missing Apple Music link</option><option value="unscanned">Not scanned yet</option><option value="all">All monitored artists</option></select><button class="primary" onclick="searchCatalog()">Search</button><button onclick="clearCatalogSearch()">Clear</button></div><table><thead><tr><th>Artist</th><th>Catalog comparison</th><th>Last scan</th><th></th></tr></thead><tbody id="catalogRows"></tbody></table><div class="pagination"><button id="catalogPrev" onclick="catalogTurn(-1)">Previous</button><span id="catalogPage"></span><button id="catalogNext" onclick="catalogTurn(1)">Next</button></div></section>
 <section id="configuration" class="page"><h1>Configuration</h1><div class="muted">Edit arr-scripts and Beets configuration. A timestamped backup is created on every save.</div><div class="toolbar"><select id="configFile" onchange="renderConfig()"><option value="extended">extended.conf settings</option><option value="beets">Beets - post-import enrichment</option><option value="genre-whitelist">Beets genre whitelist</option></select><span class="muted" id="configState"></span></div><div id="config"></div><textarea id="configEditor" class="editor" hidden spellcheck="false"></textarea><div class="toolbar"><button class="primary" onclick="saveConfig()">Save changes</button></div></section>
 <section id="logs" class="page"><h1>Logs</h1><div class="toolbar"><select id="logSelect"></select><input id="logFilter" placeholder="Filter displayed log" oninput="renderLog()"><button onclick="loadLog()">Refresh</button></div><pre id="log">Select a log.</pre></section>
@@ -1087,7 +1117,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send({"error": str(error)}, HTTPStatus.CONFLICT)
         if path == "/api/apple-artist/editor":
             try:
-                country, artist_id, source = apple_artist_source(self.server, self._json_body().get("url"))
+                value = self._json_body().get("url")
+                country, artist_id, source = apple_artist_source(self.server, value)
+                mbid = apple_artist_match(value, source, artist_id)
+                if mbid:
+                    return self._send({"url": f"https://musicbrainz.org/artist/{mbid}"})
                 from musicbrainz_helper.new_artist import AppleClient, artist_create_url
                 resolved_id, name = AppleClient(country).resolve_artist(source)
                 if resolved_id != int(artist_id):
@@ -1097,13 +1131,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send({"error": "Install musicbrainz-helper in Lidarr"}, HTTPStatus.SERVICE_UNAVAILABLE)
             except ValueError as error:
                 return self._send({"error": str(error)}, HTTPStatus.BAD_REQUEST)
-            except (OSError, RuntimeError):
+            except RuntimeError as error:
+                return self._send({"error": str(error)}, HTTPStatus.BAD_GATEWAY)
+            except OSError:
                 return self._send({"error": "Apple Music artist lookup failed. Check the link and retry."},
                                   HTTPStatus.BAD_GATEWAY)
         if path == "/api/apple-artist":
             try:
                 job = start_apple_artist_review(self.server, self._json_body().get("url"))
                 return self._send(job, HTTPStatus.ACCEPTED)
+            except (ImportError, RuntimeError) as error:
+                return self._send({"error": str(error)}, HTTPStatus.BAD_GATEWAY)
             except (OSError, ValueError) as error:
                 return self._send({"error": str(error)}, HTTPStatus.CONFLICT)
         if path == "/api/musicbrainz-catalog/scan":
