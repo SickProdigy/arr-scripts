@@ -401,8 +401,11 @@ class RealAudioTests(unittest.TestCase):
                     audio = mediafile.MediaFile(str(path))
                     audio.artist, audio.title, audio.album = 'Artist', 'Song', 'Album'
                     audio.save()
+                    os.utime(path, ns=(path.stat().st_atime_ns, 1600000000123456789))
+                    prior_mtime = path.stat().st_mtime_ns
                     expected = lyrics.metadata(path)
                     lyrics.embed_safe(path, '[00:00.100]Words', expected)
+                    self.assertEqual(path.stat().st_mtime_ns, prior_mtime)
                     self.assertTrue(lyrics.embedded(path))
                     self.assertEqual(mediafile.MediaFile(str(path)).lyrics, '[00:00.100]Words')
                     with self.assertRaises(lyrics.Deferred):

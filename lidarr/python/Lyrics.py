@@ -358,6 +358,8 @@ def embed_safe(path, text, expected):
             with sidecar.open('x', encoding='utf-8') as handle:
                 handle.write(text+'\n')
             return
+        # Tag saves advance the staged file's mtime. Preserve the library timestamp before publication.
+        os.utime(temporary, ns=(temporary.stat().st_atime_ns, original[3]))
         if stamp(path) != original or embedded(path) or identity(metadata(path)) != identity(expected):
             raise Deferred('file changed during write')
         os.replace(temporary, path)
