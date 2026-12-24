@@ -918,7 +918,7 @@ function catalogRow(r){
         const edit='https://musicbrainz.org/artist/'+encodeURIComponent(r.mbid)+'/edit';
         detail=`<a href="${search}" target="_blank" rel="noopener noreferrer">Find artist on Apple Music</a> · <a href="${edit}" target="_blank" rel="noopener noreferrer">Add link on MusicBrainz</a><div>Paste the matching artist URL under External links and submit the edit.</div>`;
     }else if(r.status==='error'){
-        detail=/503 Server Error/.test(r.error)?'MusicBrainz was temporarily unavailable (503).':esc(r.error);
+        detail=(/503 Server Error/.test(r.error)?'MusicBrainz was temporarily unavailable (503).':esc(r.error))+' Queued for automatic retry.';
     }else if(r.status!=='unscanned'){
         detail=r.apple_releases+' Apple Music · '+r.musicbrainz_releases+' exact MusicBrainz';
         if(r.submitted_at)detail+=' · marked submitted '+relative(r.submitted_at);

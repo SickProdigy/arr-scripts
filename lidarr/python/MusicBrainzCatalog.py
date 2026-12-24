@@ -173,18 +173,24 @@ def scan_locked(force, artist_mbid):
         retries = [row for row in candidates if row[2].get("status") == "error"]
         due = [row for row in candidates if row[2].get("status") != "error"
                and (force or not row[2].get("status") or row[2]["status"] == "unscanned" or row[0] < due_before)]
-        # Reserve at most one retry while other artists are waiting. Oldest failures go first.
-        slots = batch - int(bool(retries and due and batch > 1))
-        selected = due[:slots]
-        selected.extend(retries[:batch - len(selected)])
+        # Front-load the oldest failure so the outage breaker cannot skip every retry.
+        # Alternate a single-slot batch when both queues contain work.
+        retry_first = retries and (not due or batch > 1 or not state.get("last_single_retry"))
+        ordered = retries[:1] + due + retries[1:] if retry_first else due + retries
+        selected = ordered[:batch]
+        if batch == 1 and selected:
+            state["last_single_retry"] = selected[0][2].get("status") == "error"
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     attempted = 0
     consecutive_busy = 0
     for _, mbid, record in selected:
         attempted += 1
+        if record.get("status") == "error":
+            print(f"Retrying previous catalog failure: {record['artist']} ({mbid})", flush=True)
         report = STATE_DIR / f"{mbid}.html"
         command = ["musicbrainz-new-artist", record["apple_url"], "--artist-mbid", mbid,
-                   "--country", country, "--output", str(report)]
+                   "--country", country, "--output", str(report),
+                   "--checkpoint-db", str(STATE_DIR / f"lookups-{os.getuid()}.sqlite")]
         try:
             completed = subprocess.run(command, text=True, capture_output=True, timeout=900)
             if completed.returncode:
@@ -202,7 +208,7 @@ def scan_locked(force, artist_mbid):
             })
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             record.update({"status": "error", "scanned_at": int(time.time()), "error": str(error)})
-            busy = re.search(r"(?:429|503) (?:Client|Server) Error:[^\n]*https://musicbrainz\.org/", str(error))
+            busy = re.search(r"(?:429|502|503|504) (?:Client|Server) Error:[^\n]*https://musicbrainz\.org/", str(error))
             consecutive_busy = consecutive_busy + 1 if busy else 0
         if consecutive_busy >= 2:
             state["outage_until"] = int(time.time()) + 3600

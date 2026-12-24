@@ -82,7 +82,7 @@ class MusicBrainzCatalogTests(unittest.TestCase):
              mock.patch.object(catalog.subprocess, "run", return_value=mock.Mock(returncode=1, stderr="busy")) as run:
             catalog.save_state({"artists": records})
             catalog.scan()
-            self.assertEqual([call.args[0][3] for call in run.call_args_list], ["2", "0"])
+            self.assertEqual([call.args[0][3] for call in run.call_args_list], ["0", "2"])
             self.assertFalse(catalog.load_state()["artists"]["retired"]["monitored"])
 
     def test_outage_stops_batch_and_persists_pause(self):
